@@ -1,4 +1,4 @@
-const CACHE_NAME = "sare-calendar-v4";
+const CACHE_NAME = "sare-calendar-v5";
 // واژه‌نامه‌ی ~۱ مگابایتیِ پاسبان (pasban-words.json) پیشاپیش ذخیره نمی‌شود؛
 // با نخستین استفاده در حافظه‌ی نهان می‌نشیند.
 const ASSETS = [

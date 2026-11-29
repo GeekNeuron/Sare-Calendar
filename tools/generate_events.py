@@ -17,6 +17,7 @@ import re
 
 import jdatetime
 from rokh import DateSystem, get_events
+import curation
 
 START_YEAR = 1400
 END_YEAR = 1430
@@ -319,7 +320,12 @@ def chaharshanbe_suri_day(jy: int) -> int:
 
 
 def clean(desc: str) -> str:
-    return RENAME.get(norm(desc), re.sub(r"\s+", " ", desc).strip())
+    t = RENAME.get(norm(desc), re.sub(r"\s+", " ", desc).strip())
+    t = curation.fix_brackets(t)
+    return curation.RENAME.get(t, t)
+
+
+CUR_DROP = {norm(x) for x in curation.DROP}
 
 
 def month_length(jy: int, jm: int) -> int:
@@ -363,10 +369,19 @@ def main():
                 events = []
                 for e in kept:
                     text = clean(e["description"])
+                    if norm(text) in CUR_DROP or curation.MOVE.get(text, (jm, jd)) != (jm, jd):
+                        continue
+                    if jy < curation.FROM_YEAR.get(text, 0):
+                        continue
                     if text not in events:
                         events.append(text)
                 for t in ADDED_FIXED.get((jm, jd), []):
+                    if norm(t) in CUR_DROP:
+                        continue
                     if t not in events:
+                        events.append(t)
+                for t, md in curation.MOVE.items():
+                    if md == (jm, jd) and t not in events:
                         events.append(t)
                 if jm == 12 and jd == chaharshanbe_suri_day(jy):
                     events.append("چهارشنبه‌سوری (شبِ آخرین سه‌شنبه‌ی سال)")
@@ -397,9 +412,9 @@ def main():
                 t = clean(e["description"])
                 if t not in texts:
                     texts.append(t)
-            drops = GLOBAL_DROP.get((gm, gd), [])
+            drops = GLOBAL_DROP.get((gm, gd), []) + curation.GLOBAL_DROP.get((gm, gd), [])
             texts = [t for t in texts if not any(norm(t).startswith(norm(d)) for d in drops)]
-            for t in GLOBAL_EXTRA.get((gm, gd), []) + GLOBAL_FIX_ADD.get((gm, gd), []):
+            for t in GLOBAL_EXTRA.get((gm, gd), []) + GLOBAL_FIX_ADD.get((gm, gd), []) + curation.GLOBAL_ADD.get((gm, gd), []):
                 if t not in texts:
                     texts.append(t)
             if texts:

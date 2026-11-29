@@ -140,9 +140,13 @@ const MONTH_FESTIVALS = [
 ];
 // تاریخ برگزاریِ زرتشتیان ایران در گاهشمار رسمی (برای روزهایی که با نام‌روز فرق دارد)
 const JASHN_OBSERVED = {};
+// تنها روزهایی که برگزاریِ زرتشتیانِ ایران برایشان با منبع سنجیده شده است (مهرگان، آبانگان)؛
+// برای بقیه تنها جدولِ «آیین‌ها» (با یادداشتِ برآورد بودن) آمده و در خانه‌های گاهشمار نمی‌آید.
+const VERIFIED_OBSERVED = new Set(["7-16", "8-10"]);
 MONTH_FESTIVALS.forEach((f) => {
   if (f.skipObserved) return;
   f.days.forEach((d) => {
+    if (!VERIFIED_OBSERVED.has(`${f.m}-${d}`)) return;
     const c = bastaniToCivil(f.m, d);
     if (!c) return;
     const key = `${c.jm}-${c.jd}`;
@@ -197,9 +201,18 @@ function hijriToJDN(hy, hm, hd) {
   return Math.floor((11 * hy + 3) / 30) + 354 * hy + 30 * hm - Math.floor((hm - 1) / 2) + hd + 1948440 - 385;
 }
 
+const TEHRAN_DATE_FMT = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit" });
+
+// «امروز» به وقت تهران (همان ساعتی که در نوار بالا دیده می‌شود)، نه ساعتِ دستگاه
+function tehranGregorianToday() {
+  const parts = TEHRAN_DATE_FMT.formatToParts(new Date());
+  const get = (t) => Number(parts.find((p) => p.type === t).value);
+  return { gy: get("year"), gm: get("month"), gd: get("day") };
+}
+
 function todayJalali() {
-  const now = new Date();
-  return gregorianToJalaliApprox(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const { gy, gm, gd } = tehranGregorianToday();
+  return gregorianToJalaliApprox(gy, gm, gd);
 }
 
 function gregorianToJalaliApprox(gy, gm, gd) {
@@ -432,7 +445,12 @@ const TEHRAN_TIME_FMT = new Intl.DateTimeFormat("fa-IR-u-nu-latn", {
   hour12: false,
 });
 
+let clockDayKey = null;
 function updateClock() {
+  const t = tehranGregorianToday();
+  const dayKey = `${t.gy}-${t.gm}-${t.gd}`;
+  if (clockDayKey && clockDayKey !== dayKey) { window.location.reload(); return; }  // نیمه‌شب: «امروز» تازه شود
+  clockDayKey = dayKey;
   const parts = TEHRAN_TIME_FMT.formatToParts(new Date());
   const get = (t) => parts.find((p) => p.type === t)?.value ?? "00";
   const label = `${toFaDigits(get("hour"))}:${toFaDigits(get("minute"))}:${toFaDigits(get("second"))}`;
@@ -451,7 +469,7 @@ function renderFactOfTheDay() {
   const withCtx = (dayInfo(t.jy, t.jm, t.jd).events || []).filter((e) => contextFor(e));
   if (withCtx.length) {
     const ev = withCtx[stableDayNumber(t.jy, t.jm, t.jd) % withCtx.length];
-    const firstSentence = contextFor(ev).split(/(?<=[.؟!])\s/)[0];
+    const firstSentence = (contextFor(ev).match(/^[\s\S]*?[.؟!](?=\s|$)/) || [contextFor(ev)])[0];
     el.textContent = `${ev.split(" · ")[0]} — ${firstSentence}`;
     return;
   }
@@ -827,6 +845,10 @@ function toolNotes() {
     const { jy, jm, jd } = readJalaliInput("note");
     const text = document.getElementById("note-text").value.trim();
     if (!jy || !jm || !jd || !text) return;
+    if (jy < 1000 || jy > 9999 || jm < 1 || jm > 12 || jd < 1 || jd > jalaaliMonthLength(jy, jm)) {
+      alert("این تاریخ در گاهشمار وجود ندارد.");
+      return;
+    }
     const key = `${jy}-${pad2(jm)}-${pad2(jd)}`;
     const all = loadNotes();
     all[key] = text;
@@ -984,11 +1006,13 @@ function renderWordFinderBody() {
     const q = document.getElementById("word-input").value.trim();
     const out = document.getElementById("word-result");
     if (!q) { out.textContent = ""; return; }
-    if (PASBAN_WORDS[q]) {
+    const has = (w) => Object.prototype.hasOwnProperty.call(PASBAN_WORDS, w);
+    if (has(q)) {
       out.innerHTML = `<b>${escapeHtml(q)}</b> ← ${escapeHtml(PASBAN_WORDS[q])}`;
       return;
     }
-    const matches = Object.keys(PASBAN_WORDS).filter((w) => w.includes(q)).slice(0, 8);
+    const nq = normalizeSearch(q);
+    const matches = Object.keys(PASBAN_WORDS).filter((w) => normalizeSearch(w).includes(nq)).slice(0, 8);
     if (!matches.length) {
       out.textContent = "چیزی یافت نشد — شاید این واژه خود پارسی است.";
       return;
@@ -1086,22 +1110,46 @@ function toolPersianNames() {
   draw();
 }
 
+// یکسان‌سازیِ نوشتار برای جست‌وجو: ك/ي عربی، ارقام فارسی و عربی، نیم‌فاصله و ها‌ی بی‌نقطه
+function normalizeSearch(str) {
+  return String(str)
+    .replace(/[كﻙﮎﮏ]/g, "ک")
+    .replace(/[يىﻱﯽ]/g, "ی")
+    .replace(/[۰-۹]/g, (d) => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
+    .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+    .replace(/[\u200c\u200f\u064b-\u0652]/g, (c) => (c === "\u200c" ? " " : ""))
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 function searchEvents(query) {
-  const q = query.trim();
+  const q = normalizeSearch(query);
   if (!q) return [];
-  const year = todayJalali().jy;
+  const cur = todayJalali().jy;
+  // ۳۰ اسفند فقط در سالِ کبیسه هست؛ پس نزدیک‌ترین سالِ کبیسه هم دیده می‌شود
+  let leap = cur;
+  while (!isLeapJalaaliYear(leap)) leap += 1;
+  const years = leap === cur ? [cur] : [cur, leap];
   const results = [];
-  for (let jm = 1; jm <= 12; jm += 1) {
-    const days = jalaaliMonthLength(year, jm);
-    for (let jd = 1; jd <= days; jd += 1) {
-      const jashn = jashnFor(jm, jd);
-      const info = dayInfo(year, jm, jd);
-      const events = jashn ? [jashn, ...(info.events || [])] : (info.events || []);
-      events.forEach((e) => {
-        if (e.includes(q)) results.push({ jm, jd, text: e });
-      });
+  const seen = new Set();
+  years.forEach((year) => {
+    for (let jm = 1; jm <= 12; jm += 1) {
+      const days = jalaaliMonthLength(year, jm);
+      for (let jd = 1; jd <= days; jd += 1) {
+        const jashn = jashnFor(jm, jd);
+        const info = dayInfo(year, jm, jd);
+        const events = jashn ? [jashn, ...(info.events || [])] : (info.events || []);
+        events.forEach((e) => {
+          const id = `${jm}-${jd}-${e}`;
+          if (!seen.has(id) && normalizeSearch(e).includes(q)) {
+            seen.add(id);
+            results.push({ jm, jd, text: e });
+          }
+        });
+      }
     }
-  }
+  });
   return results;
 }
 
@@ -1174,7 +1222,7 @@ function toolSettings() {
           <div class="toggle-label">رخدادهای منطقه‌ای</div>
           <div class="tool-note" style="margin-top:2px">روزهای شیراز، اصفهان، کرمان و چند شهر دیگر را هم به تقویم اضافه کن.</div>
         </div>
-        <button class="toggle-switch ${on ? "on" : ""}" id="regional-toggle" role="switch" aria-checked="${on}"><span class="toggle-knob"></span></button>
+        <button class="toggle-switch ${on ? "on" : ""}" id="regional-toggle" role="switch" aria-label="نمایش رخدادهای منطقه‌ای" aria-checked="${on}"><span class="toggle-knob"></span></button>
       </div>
     </div>
     <div class="tool-section">
@@ -1183,16 +1231,16 @@ function toolSettings() {
           <div class="toggle-label">رنگِ فرویش‌های بی‌نام</div>
           <div class="tool-note" style="margin-top:2px">روزهای فرویشِ رسمی که رخدادشان در این گاهشمار نیست (تعطیلی مذهبی یا تعطیل رسمی) را هم قرمز نشان بده.</div>
         </div>
-        <button class="toggle-switch ${lunarHolidaysEnabled() ? "on" : ""}" id="lunar-toggle" role="switch" aria-checked="${lunarHolidaysEnabled()}"><span class="toggle-knob"></span></button>
+        <button class="toggle-switch ${lunarHolidaysEnabled() ? "on" : ""}" id="lunar-toggle" role="switch" aria-label="نمایش روزهای تعطیل قمری" aria-checked="${lunarHolidaysEnabled()}"><span class="toggle-knob"></span></button>
       </div>
     </div>
     <div class="tool-section">
       <div class="toggle-row">
         <div>
           <div class="toggle-label">رخدادها و روزهای جهانی</div>
-          <div class="tool-note" style="margin-top:2px">روزهای جهانیِ سازمان ملل و رخدادهای جهانیِ همان روزِ میلادی را هم نشان بده.</div>
+          <div class="tool-note" style="margin-top:2px">روزهای جهانی و رخدادهای جهانیِ همان روزِ میلادی را هم نشان بده.</div>
         </div>
-        <button class="toggle-switch ${globalEnabled() ? "on" : ""}" id="global-toggle" role="switch" aria-checked="${globalEnabled()}"><span class="toggle-knob"></span></button>
+        <button class="toggle-switch ${globalEnabled() ? "on" : ""}" id="global-toggle" role="switch" aria-label="نمایش رخدادها و روزهای جهانی" aria-checked="${globalEnabled()}"><span class="toggle-knob"></span></button>
       </div>
     </div>
     <div class="tool-section">
@@ -1279,74 +1327,91 @@ function toolSettings() {
 }
 
 
-// «آگاهی‌نامه»: سه بخش با متن‌های سنجیده‌شده (assets/awareness-data.js)
-function toolAwareness() {
+// سه ابزارِ آگاهی‌بخش (داده: assets/awareness-data.js و assets/event-context.js):
+// «آیین‌ها و گاهشمارها»، «تاریخ ایران»، «نام کهن شهرها»
+function awTools() {
   const A = window.SARE_AWARENESS || {};
-  openModal("آگاهی‌نامه", `
-    <div class="conv-tabs">
-      <button class="conv-tab active" data-aw="fest">جشن‌های ماهانه</button>
-      <button class="conv-tab" data-aw="sasan">پایان ساسانیان</button>
-      <button class="conv-tab" data-aw="cities">نام شهرها</button>
-    </div>
-    <div id="aw-body" class="aw-body"></div>`);
-  const body = document.getElementById("aw-body");
   const sources = (arr) => `<div class="aw-sources"><b>منبع‌ها</b><ul>${(arr || []).map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul></div>`;
-  const p = (t, cls) => `<p class="aw-p ${cls || ""}">${escapeHtml(t)}</p>`;
+  const p = (t, cls) => (t ? `<p class="aw-p ${cls || ""}">${escapeHtml(t)}</p>` : "");
   const civilLabel = (c) => `${toFaDigits(c.jd)} ${MONTHS_FA[c.jm - 1]}`;
-
-  const views = {
-    fest() {
-      const f = A.fest || {};
-      const t = todayJalali();
-      const b = civilToBastani(t.jy, t.jm, t.jd);
-      const todayLine = b.gatha
-        ? `امروز در گاهشمار بستانی «روز گات ${toFaDigits(b.gatha)}» (روزهای پایانِ سال) است.`
-        : `امروز در گاهشمار بستانی ${toFaDigits(b.d)} ${MONTHS_FA[b.m - 1]} است (روزِ «${ZOROASTRIAN_DAY_NAMES[b.d - 1]}»).`;
-      const rows = MONTH_FESTIVALS.map((fe) => {
-        const nominal = fe.days.map((d) => `${toFaDigits(d)} ${MONTHS_FA[fe.m - 1]}`).join("، ");
-        const observed = fe.days.map((d) => civilLabel(bastaniToCivil(fe.m, d))).join("، ");
-        const same = nominal === observed;
-        return `<tr><td>${escapeHtml(fe.n)}</td><td>${nominal}</td><td class="${same ? "" : "aw-diff"}">${observed}</td></tr>`;
-      }).join("");
-      const chips = ZOROASTRIAN_DAY_NAMES.map((n, i) => `<span class="aw-chip"><i>${toFaDigits(i + 1)}</i>${escapeHtml(n)}</span>`).join("");
-      body.innerHTML = [
-        p(f.intro), `<div class="aw-today">${todayLine}</div>`, p(f.aban), p(f.legend, "aw-legend"), p(f.twoDates), p(f.dayName),
-        `<h4 class="aw-h">جشن‌های ماهانه و دو تاریخشان</h4>
-         <div class="aw-scroll"><table class="aw-table"><thead><tr><th>جشن</th><th>نام‌روز (روز و ماه هم‌نام)</th><th>برگزاریِ زرتشتیان در گاهشمار رسمی</th></tr></thead><tbody>${rows}</tbody></table></div>`,
-        p(f.note, "aw-note"),
-        `<h4 class="aw-h">نام سی روزِ ماه</h4><div class="aw-chips">${chips}</div>`,
-        sources(f.sources),
-      ].join("");
-    },
-    sasan() {
-      const s = A.sasan || {};
-      const claims = (s.claims || []).map((c) => `
-        <div class="aw-claim">
-          <div class="aw-claim-head"><span class="aw-badge v-${c.v}">${escapeHtml(c.l)}</span><span class="aw-claim-text">«${escapeHtml(c.c)}»</span></div>
-          <div class="aw-claim-note">${escapeHtml(c.n)}</div>
-        </div>`).join("");
-      body.innerHTML = [p(s.intro), claims, sources(s.sources)].join("");
-    },
-    cities() {
-      const c = A.cities || {};
-      const rows = (c.verified || []).map((r) => `<tr><td>${escapeHtml(r.n)}</td><td>${escapeHtml(r.o)}</td><td>${escapeHtml(r.note)}</td></tr>`).join("");
-      body.innerHTML = [
-        p(c.intro),
-        `<div class="aw-scroll"><table class="aw-table"><thead><tr><th>امروز</th><th>شکل کهن</th><th>یادداشت</th></tr></thead><tbody>${rows}</tbody></table></div>`,
-        `<h4 class="aw-h">نام‌هایی که نیاوردیم</h4>`, p(c.unverifiedNames, "aw-note"), p(c.unverifiedNote),
-        sources(c.sources),
-      ].join("");
-    },
+  // کارتِ بازشونده برای رخدادی که توضیحِ سنجیده‌شده دارد
+  const ctxCard = (key, label) => {
+    const text = contextFor(key);
+    if (!text) return "";
+    return `<details class="aw-card"><summary>${label ? `<span class="aw-year">${escapeHtml(label)}</span>` : ""}${escapeHtml(faText(key.split(" · ")[0]))}</summary>
+      <div class="aw-card-body"><p class="aw-p">${escapeHtml(faText(text))}</p>
+      <button class="tool-btn aw-show" data-k="${escapeHtml(key)}">نمایش در گاهشمار</button></div></details>`;
   };
-  const show = (id) => { (views[id] || views.fest)(); body.scrollTop = 0; };
-  document.querySelectorAll("#modal-body .conv-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      document.querySelectorAll("#modal-body .conv-tab").forEach((b) => b.classList.remove("active"));
-      tab.classList.add("active");
-      show(tab.dataset.aw);
+  const wireShow = (root) => {
+    root.querySelectorAll(".aw-show").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.k;
+        const hits = searchEvents(key);
+        const hit = hits.find((r) => r.text === key) || hits[0];
+        if (!hit) return;
+        const t = todayJalali();
+        closeModal();
+        render(t.jy, hit.jm);
+        selectDay(t.jy, hit.jm, hit.jd);
+      });
     });
-  });
-  show("fest");
+  };
+  return { A, sources, p, civilLabel, ctxCard, wireShow };
+}
+
+function toolRituals() {
+  const { A, sources, p, civilLabel, ctxCard, wireShow } = awTools();
+  const f = A.fest || {};
+  const t = todayJalali();
+  const b = civilToBastani(t.jy, t.jm, t.jd);
+  const todayLine = b.gatha
+    ? `امروز در گاهشمار بستانی «روز گات ${toFaDigits(b.gatha)}» (روزهای پایانِ سال) است.`
+    : `امروز در گاهشمار بستانی ${toFaDigits(b.d)} ${MONTHS_FA[b.m - 1]} است (روزِ «${ZOROASTRIAN_DAY_NAMES[b.d - 1]}»).`;
+  const rows = MONTH_FESTIVALS.map((fe) => {
+    const nominal = fe.days.map((d) => `${toFaDigits(d)} ${MONTHS_FA[fe.m - 1]}`).join("، ");
+    const observed = fe.days.map((d) => civilLabel(bastaniToCivil(fe.m, d))).join("، ");
+    const same = nominal === observed;
+    return `<tr><td>${escapeHtml(fe.n)}</td><td>${nominal}</td><td class="${same ? "" : "aw-diff"}">${observed}</td></tr>`;
+  }).join("");
+  const chips = ZOROASTRIAN_DAY_NAMES.map((n, i) => `<span class="aw-chip"><i>${toFaDigits(i + 1)}</i>${escapeHtml(n)}</span>`).join("");
+  const rituals = ["عید نوروز", "چهارشنبه‌سوری (شبِ آخرین سه‌شنبه‌ی سال)", "جشن شب یلدا، شب چلّه", "جشن سده، گرامیداشتِ کشف آتش به دستِ هوشنگ شاه", "جشن چله تابستان"]
+    .map((k) => ctxCard(k)).join("");
+  openModal("آیین‌ها و گاهشمارها", `<div class="aw-body" id="aw-body">${[
+    p(f.intro), `<div class="aw-today">${todayLine}</div>`, p(f.aban), p(f.legend, "aw-legend"), p(f.twoDates), p(f.dayName),
+    `<h4 class="aw-h">جشن‌های ماهانه و دو تاریخشان</h4>
+     <div class="aw-scroll"><table class="aw-table"><thead><tr><th>جشن</th><th>نام‌روز (روز و ماه هم‌نام)</th><th>برگزاریِ زرتشتیان در گاهشمار رسمی (برآورد با قاعده‌ی ریاضی)</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    p(f.note, "aw-note"),
+    `<h4 class="aw-h">نام سی روزِ ماه</h4><div class="aw-chips">${chips}</div>`,
+    rituals ? `<h4 class="aw-h">آیین‌های ایرانی</h4>${rituals}` : "",
+    sources(f.sources),
+  ].join("")}</div>`);
+  wireShow(document.getElementById("modal-body"));
+}
+
+function toolHistory() {
+  const { A, sources, p, ctxCard, wireShow } = awTools();
+  const h = A.history || {};
+  const s = A.sasan || {};
+  const periods = (h.periods || []).map((per) => {
+    const cards = per.items.map((it) => ctxCard(it.k, it.y)).join("");
+    return cards ? `<h4 class="aw-h">${escapeHtml(per.t)}</h4>${cards}` : "";
+  }).join("");
+  const story = `<h4 class="aw-h">داستان: پایانِ ساسانیان</h4>
+    ${p(s.intro)}${(s.paras || []).map((x) => p(x)).join("")}${p(s.note, "aw-note")}${sources(s.sources)}`;
+  openModal("تاریخ ایران", `<div class="aw-body" id="aw-body">${p(h.intro)}${periods}${story}${p(h.note, "aw-note")}</div>`);
+  wireShow(document.getElementById("modal-body"));
+}
+
+function toolCities() {
+  const { A, sources, p } = awTools();
+  const c = A.cities || {};
+  const rows = (c.verified || []).map((r) => `<tr><td>${escapeHtml(r.n)}</td><td>${escapeHtml(r.o)}</td><td>${escapeHtml(r.note)}</td></tr>`).join("");
+  openModal("نام کهن شهرها", `<div class="aw-body" id="aw-body">${[
+    p(c.intro),
+    `<div class="aw-scroll"><table class="aw-table"><thead><tr><th>امروز</th><th>شکل کهن</th><th>یادداشت</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    p(c.note, "aw-note"),
+    sources(c.sources),
+  ].join("")}</div>`);
 }
 
 const TOOLS = {
@@ -1359,7 +1424,9 @@ const TOOLS = {
   "share-today": { label: "هم‌رسانیِ امروز", run: toolShareToday },
   "event-search": { label: "جست‌وجوی رخداد", run: toolEventSearch },
   "word-finder": { label: "واژه‌یاب سره", run: toolWordFinder },
-  "awareness": { label: "آگاهی‌نامه", run: toolAwareness },
+  "rituals": { label: "آیین‌ها و گاهشمارها", run: toolRituals },
+  "history": { label: "تاریخ ایران", run: toolHistory },
+  "cities": { label: "نام کهن شهرها", run: toolCities },
   "settings": { label: "تنظیمات", run: toolSettings },
 };
 
@@ -1384,7 +1451,7 @@ function buildSideMenu() {
 
 const THEME_KEY = "sareTheme";
 const FONT_SIZE_KEY = "sareFontSize";
-const SARE_VERSION = "۱.۱";
+const SARE_VERSION = "۱.۲";
 
 function systemPrefersDark() {
   return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -1432,9 +1499,12 @@ function main() {
   applyTheme(localStorage.getItem(THEME_KEY) || "light");
   applyFontSize(localStorage.getItem(FONT_SIZE_KEY) || "md");
   if (window.matchMedia) {
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onSchemeChange = () => {
       if ((localStorage.getItem(THEME_KEY) || "light") === "auto") applyTheme("auto");
-    });
+    };
+    if (mq.addEventListener) mq.addEventListener("change", onSchemeChange);
+    else if (mq.addListener) mq.addListener(onSchemeChange);
   }
   updateClock();
   setInterval(updateClock, 1000);
@@ -1463,6 +1533,11 @@ function main() {
   document.getElementById("tools-btn").addEventListener("click", openSideMenu);
   document.getElementById("menu-close").addEventListener("click", closeSideMenu);
   document.getElementById("menu-overlay").addEventListener("click", closeSideMenu);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (document.getElementById("modal-overlay").classList.contains("visible") || document.getElementById("modal-overlay").classList.contains("open")) closeModal();
+    closeSideMenu();
+  });
 
   document.getElementById("modal-close").addEventListener("click", closeModal);
   document.getElementById("modal-overlay").addEventListener("click", (e) => {
